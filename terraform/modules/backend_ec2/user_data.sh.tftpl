@@ -1,0 +1,95 @@
+#!/bin/bash
+set -euxo pipefail
+exec > >(tee /var/log/assetflow-bootstrap.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive
+
+# 1. Add 1GB swap so npm/tsc/mongod run smoothly on t3.micro
+if [ ! -f /swapfile ]; then
+  fallocate -l 1G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+# 2. Base packages + Nginx
+apt-get update -y
+apt-get install -y ca-certificates curl gnupg git nginx
+
+# 3. Node.js 22 LTS
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+apt-get install -y nodejs
+
+# 4. MongoDB 8.0 (Ubuntu 24.04 Noble)
+curl -fsSL https://pgp.mongodb.com/server-8.0.asc | gpg --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg
+echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/8.0 multiverse" > /etc/apt/sources.list.d/mongodb-org-8.0.list
+apt-get update -y
+apt-get install -y mongodb-org
+systemctl daemon-reload
+systemctl enable --now mongod
+
+# 5. Clone repo and build TypeScript backend as ubuntu user
+sudo -u ubuntu git clone "${repo_url}" /home/ubuntu/app
+sudo -u ubuntu bash -c "cd /home/ubuntu/app/backend && npm install && npm run build"
+
+# 6. Create locked-down production .env wired to the S3 website origin
+JWT_RAND=$(openssl rand -hex 32)
+cat <<ENV_EOF > /home/ubuntu/app/backend/.env
+PORT=5000
+NODE_ENV=production
+MONGO_URI=mongodb://127.0.0.1:27017/assetflow_db
+JWT_SECRET=$JWT_RAND
+JWT_EXPIRES_IN=7d
+CLIENT_URL=${frontend_url}
+ENV_EOF
+chown ubuntu:ubuntu /home/ubuntu/app/backend/.env
+chmod 600 /home/ubuntu/app/backend/.env
+
+# 7. Seed MongoDB
+sleep 3
+sudo -u ubuntu bash -c "cd /home/ubuntu/app/backend && npm run seed"
+
+# 8. Register and start systemd backend service
+cat <<'SERVICE_EOF' > /etc/systemd/system/backend.service
+[Unit]
+Description=AssetFlow Backend API
+After=network.target mongod.service
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/app/backend
+ExecStart=/usr/bin/node /home/ubuntu/app/backend/dist/server.js
+Restart=always
+RestartSec=5
+EnvironmentFile=/home/ubuntu/app/backend/.env
+
+[Install]
+WantedBy=multi-user.target
+SERVICE_EOF
+
+systemctl daemon-reload
+systemctl enable --now backend
+
+# 9. Configure Nginx reverse proxy (port 80 -> 127.0.0.1:5000)
+cat <<'NGINX_EOF' > /etc/nginx/sites-available/backend
+server {
+    listen 80;
+    server_name _;
+    client_max_body_size 10M;
+
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+NGINX_EOF
+
+ln -sf /etc/nginx/sites-available/backend /etc/nginx/sites-enabled/backend
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+systemctl enable --now nginx
+systemctl restart nginx

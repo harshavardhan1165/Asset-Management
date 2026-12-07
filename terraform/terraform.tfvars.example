@@ -1,0 +1,7 @@
+aws_region           = "ap-south-1"
+project_prefix       = "devops-assign-tf"
+frontend_bucket_name = "devops-assign-tf-frontend-yourname2026"
+instance_type        = "t3.micro"
+allowed_ssh_cidr     = "YOUR_PUBLIC_IPV4/32"
+ssh_public_key_path  = "~/.ssh/devops-assign-tf-key.pub"
+repo_url             = "https://github.com/harshavardhan1165/Asset-Management.git"

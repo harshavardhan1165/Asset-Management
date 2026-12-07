@@ -41,3 +41,14 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+crash.log
+*.tfvars
+!*.tfvars.example
+.terraform.lock.hcl
+*.pem
